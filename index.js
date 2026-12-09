@@ -35,15 +35,27 @@ app.get('/subtitles/:type/:id/:extra?.json', async (req, res) => {
         });
         const allSubs = response.data.subtitles || [];
 
-        const enSubs = allSubs
+              const enSubs = allSubs
             .filter(s => s.lang === 'eng' || s.lang === 'en')
             .slice(0, 3);
 
-        const translatedList = enSubs.map((sub, index) => ({
-            id: `sk-auto-${index}`,
-            lang: 'slk',
-            url: `${baseUrl}/translate.srt?source=${encodeURIComponent(sub.url)}`
-        }));
+        const koSubs = allSubs
+            .filter(s => s.lang === 'kor' || s.lang === 'ko')
+            .slice(0, 2);
+
+        const translatedList = [
+            ...enSubs.map((sub, index) => ({
+                id: `sk-auto-en-${index}`,
+                lang: 'slk',
+                url: `${baseUrl}/translate.srt?source=${encodeURIComponent(sub.url)}`
+            })),
+            ...koSubs.map((sub, index) => ({
+                id: `sk-auto-ko-${index}`,
+                lang: 'slk',
+                url: `${baseUrl}/translate.srt?source=${encodeURIComponent(sub.url)}`
+            }))
+        ];
+        
 
         res.json({ subtitles: translatedList });
     } catch (error) {

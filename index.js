@@ -1,4 +1,4 @@
-const express = require('express');
+    const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
 const translate = require('google-translate-api-x');
@@ -8,9 +8,40 @@ app.use(cors());
 
 const cache = new Map();
 
+// Funkcia na profesionálne zalomenie dlhších titulkov na 2 vyvážené riadky
+function formatTwoLines(text) {
+    // 1. Ak sú v jednom bloku dve repliky s pomlčkou (napr. "- Ahoj. - Čau."), dáme ich pod seba
+    let formatted = text.replace(/\s+-\s+/g, '\n- ');
+    if (formatted.includes('\n')) return formatted;
+
+    // 2. Krátke vety (do 42 znakov) necháme v jednom riadku
+    if (formatted.length <= 42) return formatted;
+
+    // 3. Nájdeme medzeru najbližšie k stredu vety a tam text zalomíme
+    const middle = Math.floor(formatted.length / 2);
+    let bestSplit = -1;
+    let minDistance = formatted.length;
+
+    for (let i = 0; i < formatted.length; i++) {
+        if (formatted[i] === ' ') {
+            const distance = Math.abs(i - middle);
+            if (distance < minDistance) {
+                minDistance = distance;
+                bestSplit = i;
+            }
+        }
+    }
+
+    if (bestSplit !== -1) {
+        return formatted.slice(0, bestSplit) + '\n' + formatted.slice(bestSplit + 1);
+    }
+
+    return formatted;
+}
+
 const manifest = {
     id: 'org.nuvio.sk.autotranslate',
-    version: '1.1.0',
+    version: '1.3.0',
     name: 'SK Auto-Prekladač Titulkov',
     description: 'Rýchly automatický preklad titulkov do slovenčiny',
     resources: ['subtitles'],
@@ -35,27 +66,15 @@ app.get('/subtitles/:type/:id/:extra?.json', async (req, res) => {
         });
         const allSubs = response.data.subtitles || [];
 
-              const enSubs = allSubs
+        const enSubs = allSubs
             .filter(s => s.lang === 'eng' || s.lang === 'en')
             .slice(0, 3);
 
-        const koSubs = allSubs
-            .filter(s => s.lang === 'kor' || s.lang === 'ko')
-            .slice(0, 2);
-
-        const translatedList = [
-            ...enSubs.map((sub, index) => ({
-                id: `sk-auto-en-${index}`,
-                lang: 'slk',
-                url: `${baseUrl}/translate.srt?source=${encodeURIComponent(sub.url)}`
-            })),
-            ...koSubs.map((sub, index) => ({
-                id: `sk-auto-ko-${index}`,
-                lang: 'slk',
-                url: `${baseUrl}/translate.srt?source=${encodeURIComponent(sub.url)}`
-            }))
-        ];
-        
+        const translatedList = enSubs.map((sub, index) => ({
+            id: `sk-auto-${index}`,
+            lang: 'slk',
+            url: `${baseUrl}/translate.srt?source=${encodeURIComponent(sub.url)}`
+        }));
 
         res.json({ subtitles: translatedList });
     } catch (error) {
@@ -74,7 +93,6 @@ app.get('/translate.srt', async (req, res) => {
     }
 
     try {
-        console.log('Sťahujem zdrojové titulky:', sourceUrl);
         const srtResponse = await axios.get(sourceUrl, {
             timeout: 8000,
             headers: { 'User-Agent': 'Mozilla/5.0' }
@@ -92,13 +110,11 @@ app.get('/translate.srt', async (req, res) => {
                     index: lines[0].trim(),
                     timecode: lines[1].trim()
                 });
-                // Odstránime HTML tagy ako <i> aby nerozbili preklad a spojíme riadky v bloku
                 const cleanText = lines.slice(2).join(' ').replace(/<[^>]*>/g, '');
                 textsToTranslate.push(cleanText);
             }
         }
 
-        // Spojíme texty do veľkých balíkov (max 4500 znakov na 1 požiadavku)
         const SEPARATOR = ' \n@@@\n ';
         const batches = [];
         let currentBatch = [];
@@ -115,8 +131,6 @@ app.get('/translate.srt', async (req, res) => {
         }
         if (currentBatch.length > 0) batches.push(currentBatch);
 
-        console.log(`Prekladám ${textsToTranslate.length} riadkov v ${batches.length} dávkach...`);
-
         const translatedTexts = [];
         for (const batch of batches) {
             const joined = batch.join(SEPARATOR);
@@ -124,7 +138,8 @@ app.get('/translate.srt', async (req, res) => {
             const splitBack = result.text.split(/\s*@@@\s*/);
 
             for (let i = 0; i < batch.length; i++) {
-                translatedTexts.push(splitBack[i] ? splitBack[i].trim() : batch[i]);
+                const rawTranslated = splitBack[i] ? splitBack[i].trim() : batch[i];
+                translatedTexts.push(formatTwoLines(rawTranslated));
             }
         }
 
@@ -134,7 +149,6 @@ app.get('/translate.srt', async (req, res) => {
         }
 
         cache.set(sourceUrl, finalSrt);
-        console.log('Preklad hotový a uložený do cache!');
 
         res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
         res.send(finalSrt);
@@ -146,5 +160,5 @@ app.get('/translate.srt', async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-    console.log(`Nuvio SK Translator v1.1 beží na porte ${PORT}`);
+    console.log(`Nuvio SK Translator v1.3 beží na porte ${PORT}`);
 });

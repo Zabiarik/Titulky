@@ -45,24 +45,18 @@ function formatTwoLines(text) {
     return formatted;
 }
 
-// Preklad jednej dávky cez Gemini 2.5 Flash
 async function translateBatchWithGemini(batch, apiKey) {
     const numberedInput = batch.map((line, idx) => `[${idx}] ${line}`).join('\n');
-    const prompt = `Si profesionálny prekladateľ filmových a seriálových titulkov do slovenčiny.
-Prelož nasledujúce repliky do prirodzenej, hovorovej a pútavej slovenčiny. Zachovaj filmový slang, emócie a kontext dialógu.
-DÔLEŽITÉ PRAVIDLÁ:
-- Každý riadok začína značkou [číslo]. Zachovaj PRESNE rovnaké číslovanie [0], [1], [2]...
-- Nespájaj riadky dokopy a žiadny riadok nevynechaj.
-- Nepíš žiadny úvod ani vysvetlenia, vráť iba preložené riadky so značkami.
-
-Text na preklad:
-${numberedInput}`;
+    const prompt = `Prelož filmové titulky do prirodzenej slovenčiny. Zachovaj PRESNE značky [0], [1], [2]... na začiatku každého riadku, žiadny nevynechaj ani nespájaj. Vráť iba preložené riadky:\n${numberedInput}`;
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
     const response = await axios.post(url, {
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.3 }
-    }, { timeout: 25000 });
+        generationConfig: {
+            temperature: 0.3,
+            thinkingConfig: { thinkingBudget: 0 }
+        }
+    }, { timeout: 12000 });
 
     const outputText = response.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const resultMap = new Map();
@@ -74,10 +68,10 @@ ${numberedInput}`;
         }
     }
 
+    if (resultMap.size === 0) throw new Error('Prázdna odpoveď z Gemini');
     return batch.map((orig, idx) => resultMap.get(idx) || orig);
 }
 
-// Záložný preklad cez Google Translate
 async function translateBatchWithGoogle(batch) {
     const SEPARATOR = ' \n@@@\n ';
     const joined = batch.join(SEPARATOR);
@@ -88,9 +82,9 @@ async function translateBatchWithGoogle(batch) {
 
 const manifest = {
     id: 'org.nuvio.sk.autotranslate',
-    version: '2.0.0',
+    version: '2.0.1',
     name: 'SK Auto-Prekladač Titulkov (AI)',
-    description: 'Filmový preklad titulkov do slovenčiny pomocou Gemini AI',
+    description: 'Rýchly filmový preklad titulkov do slovenčiny',
     resources: ['subtitles'],
     types: ['movie', 'series'],
     idPrefixes: ['tt'],
@@ -98,8 +92,8 @@ const manifest = {
 };
 
 app.get('/', (req, res) => {
-    const mode = process.env.GEMINI_API_KEY ? 'Gemini AI (aktívny)' : 'Google Translate (záložný režim)';
-    res.send(`Nuvio SK Translator v2.0.0 beží OK | Režim: ${mode} | V pamäti: ${cache.size}/${MAX_CACHE_ITEMS}`);
+    const mode = process.env.GEMINI_API_KEY ? 'Gemini AI (aktívny)' : 'Google Translate';
+    res.send(`Nuvio SK Translator v2.0.1 beží OK | Režim: ${mode} | V pamäti: ${cache.size}/${MAX_CACHE_ITEMS}`);
 });
 
 app.get('/manifest.json', (req, res) => {
@@ -171,7 +165,7 @@ app.get('/translate.srt', async (req, res) => {
         }
 
         const apiKey = process.env.GEMINI_API_KEY;
-        const maxChars = apiKey ? 9000 : 4200;
+        const maxChars = 4500;
         const batches = [];
         let currentBatch = [];
         let currentLength = 0;
@@ -187,24 +181,24 @@ app.get('/translate.srt', async (req, res) => {
         }
         if (currentBatch.length > 0) batches.push(currentBatch);
 
-        const translatedTexts = [];
-        for (const batch of batches) {
-            let translatedBatch;
-            if (apiKey) {
-                try {
-                    translatedBatch = await translateBatchWithGemini(batch, apiKey);
-                } catch (geminiErr) {
-                    console.error('Gemini zlyhalo, prepínam na záložný Google Translate:', geminiErr.message);
-                    translatedBatch = await translateBatchWithGoogle(batch);
-                }
-            } else {
-                translatedBatch = await translateBatchWithGoogle(batch);
-            }
+        console.log(`Prekladám ${textsToTranslate.length} riadkov v ${batches.length} paralelných dávkach...`);
 
-            for (const line of translatedBatch) {
-                translatedTexts.push(formatTwoLines(line));
-            }
-        }
+        // Spustíme všetky dávky naraz (paralelne) namiesto čakania jednej po druhej
+        const batchResults = await Promise.all(
+            batches.map(async (batch) => {
+                if (apiKey) {
+                    try {
+                        return await translateBatchWithGemini(batch, apiKey);
+                    } catch (err) {
+                        console.error('Gemini fallback na Google:', err.response?.status || err.message);
+                        return await translateBatchWithGoogle(batch);
+                    }
+                }
+                return await translateBatchWithGoogle(batch);
+            })
+        );
+
+        const translatedTexts = batchResults.flat().map(line => formatTwoLines(line));
 
         let finalSrt = '';
         for (let i = 0; i < metadata.length; i++) {
@@ -212,6 +206,7 @@ app.get('/translate.srt', async (req, res) => {
         }
 
         saveToCache(sourceUrl, finalSrt);
+        console.log('Preklad úspešne dokončený!');
 
         res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
         res.send(finalSrt);
@@ -223,5 +218,5 @@ app.get('/translate.srt', async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-    console.log(`Nuvio SK Translator v2.0.0 beží na porte ${PORT}`);
+    console.log(`Nuvio SK Translator v2.0.1 beží na porte ${PORT}`);
 });

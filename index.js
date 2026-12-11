@@ -1,4 +1,4 @@
-    const express = require('express');
+const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
 const translate = require('google-translate-api-x');
@@ -6,18 +6,29 @@ const translate = require('google-translate-api-x');
 const app = express();
 app.use(cors());
 
-const cache = new Map();
+// 1. Ochrana proti pádu servera pri neočakávanej chybe
+process.on('uncaughtException', (err) => console.error('Nezachytaná chyba:', err));
+process.on('unhandledRejection', (err) => console.error('Nezachytaný promise:', err));
 
-// Funkcia na profesionálne zalomenie dlhších titulkov na 2 vyvážené riadky
+// 2. Pamäťová cache s limitom 15 filmov (aby nedošla RAM na Renderi)
+const cache = new Map();
+const MAX_CACHE_ITEMS = 15;
+
+function saveToCache(key, value) {
+    if (cache.size >= MAX_CACHE_ITEMS) {
+        const oldestKey = cache.keys().next().value;
+        cache.delete(oldestKey);
+    }
+    cache.set(key, value);
+}
+
+// 3. Profesionálne zalomenie dlhších titulkov na 2 vyvážené riadky
 function formatTwoLines(text) {
-    // 1. Ak sú v jednom bloku dve repliky s pomlčkou (napr. "- Ahoj. - Čau."), dáme ich pod seba
     let formatted = text.replace(/\s+-\s+/g, '\n- ');
     if (formatted.includes('\n')) return formatted;
 
-    // 2. Krátke vety (do 42 znakov) necháme v jednom riadku
     if (formatted.length <= 42) return formatted;
 
-    // 3. Nájdeme medzeru najbližšie k stredu vety a tam text zalomíme
     const middle = Math.floor(formatted.length / 2);
     let bestSplit = -1;
     let minDistance = formatted.length;
@@ -41,14 +52,19 @@ function formatTwoLines(text) {
 
 const manifest = {
     id: 'org.nuvio.sk.autotranslate',
-    version: '1.3.0',
+    version: '1.5.0',
     name: 'SK Auto-Prekladač Titulkov',
-    description: 'Rýchly automatický preklad titulkov do slovenčiny',
+    description: 'Rýchly automatický preklad titulkov do slovenčiny zo všetkých jazykov',
     resources: ['subtitles'],
     types: ['movie', 'series'],
     idPrefixes: ['tt'],
     catalogs: []
 };
+
+// Hlavná stránka servera (pre prehliadač a UptimeRobot)
+app.get('/', (req, res) => {
+    res.send(`Nuvio SK Translator v1.5.0 beží OK. V pamäti uložených filmov: ${cache.size}/${MAX_CACHE_ITEMS}`);
+});
 
 app.get('/manifest.json', (req, res) => {
     res.json(manifest);
@@ -66,12 +82,16 @@ app.get('/subtitles/:type/:id/:extra?.json', async (req, res) => {
         });
         const allSubs = response.data.subtitles || [];
 
-        const enSubs = allSubs
-            .filter(s => s.lang === 'eng' || s.lang === 'en')
-            .slice(0, 3);
+        // Prioritne EN, ak nie sú, vezme akékoľvek dostupné (okrem SK/CZ)
+        let selectedSubs = allSubs.filter(s => s.lang === 'eng' || s.lang === 'en');
+        if (selectedSubs.length === 0) {
+            selectedSubs = allSubs.filter(s => !['slk', 'sk', 'cze', 'cs'].includes(s.lang));
+        }
 
-        const translatedList = enSubs.map((sub, index) => ({
-            id: `sk-auto-${index}`,
+        const topSubs = selectedSubs.slice(0, 3);
+
+        const translatedList = topSubs.map((sub, index) => ({
+            id: `sk-auto-${index}-${sub.lang || 'orig'}`,
             lang: 'slk',
             url: `${baseUrl}/translate.srt?source=${encodeURIComponent(sub.url)}`
         }));
@@ -148,7 +168,7 @@ app.get('/translate.srt', async (req, res) => {
             finalSrt += `${metadata[i].index}\n${metadata[i].timecode}\n${translatedTexts[i]}\n\n`;
         }
 
-        cache.set(sourceUrl, finalSrt);
+        saveToCache(sourceUrl, finalSrt);
 
         res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
         res.send(finalSrt);
@@ -160,5 +180,5 @@ app.get('/translate.srt', async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-    console.log(`Nuvio SK Translator v1.3 beží na porte ${PORT}`);
+    console.log(`Nuvio SK Translator v1.5.0 beží na porte ${PORT}`);
 });

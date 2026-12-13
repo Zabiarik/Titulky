@@ -1,10 +1,13 @@
+const compression = require('compression');
 const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
 const translate = require('google-translate-api-x');
 
 const app = express();
+app.use(compression());
 app.use(cors());
+
 
 process.on('uncaughtException', (err) => console.error('Nezachytaná chyba:', err));
 process.on('unhandledRejection', (err) => console.error('Nezachytaný promise:', err));
